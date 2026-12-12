@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.so
+.python-version
+.pytest_cache/
+.coverage
+htmlcov/
+
+# uv / virtual environment
+.venv/
+.uv-cache/
+__pypackages__/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Secrets and local config (created by installer per machine)
+.env
+.env.local
+
+# Project logs
+logs/
+
+# Temporary output
+/tmp/screen_md/
