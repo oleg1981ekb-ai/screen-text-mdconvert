@@ -16,15 +16,13 @@ from io import BytesIO
 from pathlib import Path
 
 import httpx
-from dotenv import load_dotenv
-from PIL import Image
-
 from AppKit import NSPasteboard
+from dotenv import load_dotenv
 from Foundation import (
-    NSData,
-    NSString,
     NSURL,
+    NSString,
 )
+from PIL import Image
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -47,17 +45,19 @@ EXIT_WRITE_ERROR = 3
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def notify(title: str, message: str) -> None:
     """Show a macOS notification via osascript."""
     script = f'display notification "{message}" with title "{title}"'
     try:
         subprocess_run(["osascript", "-e", script])
-    except Exception:
-        pass  # notification is best-effort
+    except OSError as exc:
+        log(f"Notification failed: {exc}")  # notification is best-effort
 
 
 def subprocess_run(cmd: list[str]) -> None:
     import subprocess
+
     subprocess.run(cmd, check=False, capture_output=True)
 
 
@@ -103,6 +103,7 @@ def load_config() -> dict:
 # Clipboard (image read)
 # ---------------------------------------------------------------------------
 
+
 def read_image_from_clipboard():
     """Read an image from NSPasteboard. Returns PIL Image or None."""
     pb = NSPasteboard.generalPasteboard()
@@ -143,6 +144,7 @@ def image_to_png_bytes(img: Image.Image) -> bytes:
 # ---------------------------------------------------------------------------
 # VLM client
 # ---------------------------------------------------------------------------
+
 
 class VLMClient:
     def __init__(self, config: dict):
@@ -294,13 +296,14 @@ class VLMClient:
 # Post-processing
 # ---------------------------------------------------------------------------
 
+
 def postprocess_markdown(text: str) -> str:
     """Remove introductory text before the first # or ## header."""
     lines = text.split("\n")
     start_idx = None
     for i, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("# ") or stripped.startswith("## "):
+        if stripped.startswith(("# ", "## ")):
             start_idx = i
             break
     if start_idx is not None:
@@ -311,6 +314,7 @@ def postprocess_markdown(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Save, clipboard, cleanup
 # ---------------------------------------------------------------------------
+
 
 def save_markdown(content: str, output_dir: Path) -> Path:
     """Save Markdown to output_dir with unique filename."""
@@ -364,7 +368,7 @@ def cleanup_old_files(output_dir: Path, max_age_hours: int = 24) -> None:
                             f.unlink()
                     except OSError:
                         pass
-    except (OSError, BlockingIOError):
+    except OSError, BlockingIOError:
         # Another process holds the lock; skip cleanup this run.
         pass
 
@@ -408,58 +412,123 @@ Start immediately with ## Context & Screen Type."""
 # Entry point
 # ---------------------------------------------------------------------------
 
+
+STATUS_GREEN = "✅"
+STATUS_YELLOW = "⚠️"
+STATUS_RED = "❌"
+
+
+def print_status(status: str, message: str) -> None:
+    """Print a formatted status line with traffic light indicator."""
+    print(f"{status} {message}")
+
+
 def main() -> int:
     config = load_config()
 
     output_dir = Path(config["OUTPUT_DIR"])
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
+    # ── Start banner ──
+    print_status(
+        STATUS_GREEN,
+        "screen2md v1.3 — Clipboard-to-Markdown agent",
+    )
+    print_status(
+        STATUS_GREEN,
+        f"Provider: {config['PROVIDER']} | Model: {config['MODEL_NAME']} | "
+        f"Max side: {config['MAX_LONG_SIDE']}px",
+    )
+    print()
+
+    # ──────────────────────────────────────────────────────────────
     # 1. Read image from clipboard
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 1: Чтение изображения из буфера обмена...")
     img = read_image_from_clipboard()
     if img is None:
-        notify("screen2md", "Нет изображения в буфере обмена")
+        print_status(STATUS_RED, "Нет изображения в буфере обмена")
         log("No image found in clipboard")
+        notify("screen2md", "Нет изображения в буфере обмена")
         return EXIT_NO_IMAGE
+    print_status(STATUS_GREEN, "Изображение успешно прочитано")
 
+    # ──────────────────────────────────────────────────────────────
     # 2. Resize
+    # ──────────────────────────────────────────────────────────────
+    print_status(
+        STATUS_YELLOW,
+        f"Шаг 2: Ресайз (максимальная сторона {config['MAX_LONG_SIDE']}px)...",
+    )
     img = resize_image(img, config["MAX_LONG_SIDE"])
+    print_status(STATUS_GREEN, "Изображение размещено")
 
+    # ──────────────────────────────────────────────────────────────
     # 3. Convert to bytes
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 3: Конвертация в PNG...")
     image_bytes = image_to_png_bytes(img)
+    print_status(STATUS_GREEN, "PNG-данные готовы")
 
+    # ──────────────────────────────────────────────────────────────
     # 4. Call VLM
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 4: Отправка в VLM (Ollama / Gemini)...")
     system_prompt = build_system_prompt(config["OUTPUT_LANG"])
     client = VLMClient(config)
 
     try:
         raw_md = client.call(image_bytes, system_prompt)
-    except Exception as exc:
+    except httpx.HTTPError as exc:
+        print_status(STATUS_RED, f"Ошибка VLM: {exc}")
         notify("screen2md", f"Ошибка VLM: {exc}")
         log(f"VLM error: {exc}")
         return EXIT_VLM_ERROR
+    print_status(STATUS_GREEN, "Получен ответ от VLM")
 
+    # ──────────────────────────────────────────────────────────────
     # 5. Post-process
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 5: Пост-обработка Markdown...")
     md = postprocess_markdown(raw_md)
+    print_status(STATUS_GREEN, "Markdown подготовлен")
 
+    # ──────────────────────────────────────────────────────────────
     # 6. Save file
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, f"Шаг 6: Сохранение в {config['OUTPUT_DIR']}...")
     file_path = save_markdown(md, output_dir)
-    log(f"Saved {file_path}")
+    print_status(STATUS_GREEN, f"Сохранено: {file_path.name}")
 
+    # ──────────────────────────────────────────────────────────────
     # 7. Copy to clipboard
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 7: Копирование результата в буфер обмена...")
     try:
         copy_to_clipboard(file_path, md, config["COPY_MODE"])
-    except Exception as exc:
+    except OSError as exc:
+        print_status(STATUS_RED, f"Ошибка буфера обмена: {exc}")
         notify("screen2md", f"Ошибка буфера обмена: {exc}")
         log(f"Clipboard error: {exc}")
         return EXIT_WRITE_ERROR
+    print_status(STATUS_GREEN, "Результат скопирован в буфер обмена")
 
+    # ──────────────────────────────────────────────────────────────
     # 8. Notify success
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_GREEN, "Готово! Markdown в буфере обмена")
     notify("screen2md", "Готово. Markdown в буфере обмена")
     log("Success")
 
+    # ──────────────────────────────────────────────────────────────
     # 9. Cleanup old files
+    # ──────────────────────────────────────────────────────────────
+    print_status(STATUS_YELLOW, "Шаг 9: Удаление старых файлов...")
     cleanup_old_files(output_dir)
+    print_status(STATUS_GREEN, "Очистка завершена")
 
+    print()
+    print_status(STATUS_GREEN, "✅ screen2md завершил работу успешно")
     return EXIT_OK
 
 
