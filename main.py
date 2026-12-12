@@ -19,11 +19,7 @@ import httpx
 from dotenv import load_dotenv
 from PIL import Image
 
-from AppKit import (
-    NSPasteboard,
-    NSPasteboardPNG,
-    NSPasteboardTIFF,
-)
+from AppKit import NSPasteboard
 from Foundation import (
     NSData,
     NSString,
@@ -111,7 +107,7 @@ def read_image_from_clipboard():
     """Read an image from NSPasteboard. Returns PIL Image or None."""
     pb = NSPasteboard.generalPasteboard()
 
-    types = pb.availableTypeFromArray_([NSPasteboardPNG, NSPasteboardTIFF])
+    types = pb.availableTypeFromArray_(["public.png", "public.tiff"])
     if not types:
         return None
 
